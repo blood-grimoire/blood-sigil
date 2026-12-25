@@ -1,0 +1,5 @@
+Package {
+    name: "blood-sigil"
+    version: "0.1.0"
+    entry: "blood_sigil.main"
+}

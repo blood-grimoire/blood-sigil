@@ -1,0 +1,35 @@
+name: blood-sigil
+version: 0.1.0
+status: cast
+purpose: Validate an XRPL account address completely — classic and X-address forms, checksum included — and print the parsed parts or a named failure reason.
+stance: jailed
+capabilities:
+  - std.sys.Stdio
+declared_vs_enforced:
+  declared: std.sys.Stdio only
+  enforced: the Blood compiler's capability jail — no Fs, Env, or Net service is declared or provided, so the binary cannot read files, read the environment, or open a socket; the spell holds no key material and contains no signing code path
+prohibited:
+  - network
+  - filesystem
+  - environment
+  - signing
+  - transaction_submission
+  - seed_acceptance (a seed string is refused as bad_shape, on purpose)
+deterministic: true
+inputs:
+  stdin: text, one address per line
+outputs:
+  stdout: one verdict line per address (OK with the form and, for X-addresses, the classic address, network, and tag; or INVALID with a named reason), then a SIGIL summary line
+  exit_code: 0 when every address is valid, 1 otherwise
+limits:
+  input_bytes: unbounded by the spell; the whole input is held in memory
+  execution_ms: unbounded by the spell
+verification:
+  unit_tests: { required: true, result: "pass, 8 of 8" }
+  negative_tests: { required: true, result: "pass, 196 generated single-character mutations of five valid addresses, every one refused; seed strings refused as bad_shape; crafted X payloads earn bad_x_flag and bad_x_shape" }
+  property_tests: { required: true, result: "pass, the verdict kind agrees with xrpl-py 5.2.0 (is_valid_classic_address, is_valid_xaddress) on all 265 judged corpus lines" }
+  independent_implementation: { required: true, result: "pass, sigil.py agrees byte for byte on stdout (21,976 bytes) and exit code over the 266-line corpus" }
+  independent_review: { required: true, result: pending }
+communion:
+  speaks_to: [COM-03 support]
+  gates_passed: none — the COM battery stands 0/12

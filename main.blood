@@ -1,0 +1,411 @@
+namespace blood_sigil
+
+// Blood Sigil — an XRPL address validator written in Blood, of the
+// blood-grimoire house. A Ledger-writing spell: it validates an account
+// address completely — shape AND checksum — for the classic form and
+// the X-address form.
+//
+// Stdio-only by construction: main declares no Fs, Env or Net service,
+// so the compiler proves this tool cannot read files, read the
+// environment, or phone home. It validates text; it never looks an
+// address up, and it holds no key material of any kind.
+//
+// Why this spell exists: Blood Census checks an account's shape only
+// (length, a leading 'r', alphabet membership) and says so in its
+// chapter. A checksum-invalid address passes Census and earns the
+// node's actMalformed. Sigil is the full check Census confessed it
+// does not run: the base58check checksum must verify, the payload
+// must carry the address form, and an X-address must obey the flag
+// rules — before any wire is touched.
+//
+// The decode path is blood-xrpl's keys.blood, embedded so this
+// chapter stands alone (the Gate-embeds-Vessel pattern). The
+// cross-check pins the embedded path to the same oracle the package
+// used, xrpl-py, over a wider corpus, so drift cannot hide.
+//
+// Protocol (stdin: one address per line; empty lines are skipped; a
+// trailing carriage return per line is tolerated):
+//   -> "OK kind=classic address=<the line as given>"
+//   -> "OK kind=x address=<the line> classic=<classic> network=<mainnet|testnet> tag=<n|->"
+//   -> "INVALID reason=<reason> address=<the line as given>"
+//   -> final line "SIGIL ok=<n> invalid=<m>"; exit 0 when m == 0, else 1
+//
+// Failure reasons, in the order they are checked:
+//   control_char  a byte below 0x21 or equal to 0x7f anywhere in the line
+//   bad_char      a character outside the XRPL base58 alphabet
+//   bad_checksum  base58check decoding fails — a bad checksum, or an
+//                 input too short to hold one
+//   bad_x_flag    an X-address payload whose flag byte is 2 or more
+//   bad_x_shape   an X-address payload that breaks the flag's own
+//                 length or zero-field rule
+//   bad_shape     the checksum verifies but the payload is no address
+//                 form this spell knows: a wrong length, a wrong
+//                 version byte, a seed payload, an unknown form
+//
+// A seed string is a bad_shape here, on purpose. A seed is key
+// material. This spell validates addresses, and an address spell that
+// nods at a seed has failed its one job.
+
+// ---------------------------------------------------------------------
+// The decode path, from blood-xrpl's keys.blood (embedded; see header).
+// ---------------------------------------------------------------------
+
+/// The XRPL base58 alphabet. Order matters; this is not Bitcoin's.
+priv const B58_ALPHABET: str = "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz"
+
+/// The parts of a decoded X-address: the classic address, the tag
+/// when one stands present, and the network the version bytes name.
+pub struct XAddressParts {
+    pub classic: str
+    pub tag: Option<u32>
+    pub testnet: bool
+}
+
+/// The classic address of a 20-byte account ID:
+/// base58check of version byte 0x00 plus the account ID.
+priv fn classic_address(id: [u8; 20]) -> str {
+    let payload: Vec<u8> = []
+    payload.push(0u8)
+    for i in 0..20 { payload.push(id[i]) }
+    base58check_encode(payload)
+}
+
+/// Decodes an X-address into its parts, with the oracle's own
+/// acceptance rules. The checksum must verify and the version
+/// bytes must name a known network. A flag byte of 2 or more
+/// refuses. Flag 1 reads the tag from the low 4 bytes of the tag
+/// field and ignores every byte past them, as the oracle ignores
+/// them. Flag 0 requires the whole 8-byte tag field to stand zero.
+priv fn xaddress_parts(text: str) -> Option<XAddressParts> {
+    match base58check_decode(text) {
+        Option.Some(payload) => {
+            if payload.len() < 23 { return Option<XAddressParts>.None }
+            let testnet: bool = if payload[0] == 0x05u8 && payload[1] == 0x44u8 {
+                false
+            } else if payload[0] == 0x04u8 && payload[1] == 0x93u8 {
+                true
+            } else {
+                return Option<XAddressParts>.None
+            }
+            let flag: u8 = payload[22]
+            if flag >= 2u8 { return Option<XAddressParts>.None }
+            let tag: Option<u32> = if flag == 1u8 {
+                if payload.len() < 27 { return Option<XAddressParts>.None }
+                let t: u32 = 0
+                let j: u32 = 0
+                while j < 4 {
+                    t = t | (payload[23 + j].to_u32() << (j * 8))
+                    j = j + 1
+                }
+                Option<u32>.Some(t)
+            } else {
+                if payload.len() < 31 { return Option<XAddressParts>.None }
+                let j: u64 = 23
+                while j < 31 {
+                    if payload[j] != 0u8 { return Option<XAddressParts>.None }
+                    j = j + 1
+                }
+                Option<u32>.None
+            }
+            let id: [u8; 20] = [0u8; 20]
+            for i in 0..20 { id[i] = payload[2 + i] }
+            Option<XAddressParts>.Some(XAddressParts {
+                classic: classic_address(id),
+                tag: tag,
+                testnet: testnet,
+            })
+        }
+        Option.None => Option<XAddressParts>.None,
+    }
+}
+
+/// Encodes a payload as base58check in the XRPL alphabet.
+/// The checksum is the first 4 bytes of SHA-256 of SHA-256 of the
+/// payload. Leading zero bytes encode as leading copies of the first
+/// alphabet character.
+priv fn base58check_encode(payload: [u8]) -> str {
+    let check: [u8; 32] = std.crypto.sha256(std.crypto.sha256(payload))
+    let full: Vec<u8> = []
+    for i in 0..payload.len() { full.push(payload[i]) }
+    for i in 0..4 { full.push(check[i]) }
+    base58_encode(full)
+}
+
+/// Decodes a base58check string in the XRPL alphabet and verifies the
+/// checksum. Returns the payload on success, None on any fault: a
+/// character outside the alphabet, a short input, or a bad checksum.
+priv fn base58check_decode(text: str) -> Option<Vec<u8>> {
+    let full: Option<Vec<u8>> = base58_decode(text)
+    match full {
+        Option.Some(bytes) => {
+            if bytes.len() < 5 { return Option<Vec<u8>>.None }
+            let n: u64 = bytes.len()
+            let payload: Vec<u8> = []
+            for i in 0..n - 4 { payload.push(bytes[i]) }
+            let check: [u8; 32] = std.crypto.sha256(std.crypto.sha256(payload))
+            let i: u64 = 0
+            while i < 4 {
+                if bytes[n - 4 + i] != check[i] { return Option<Vec<u8>>.None }
+                i = i + 1
+            }
+            Option<Vec<u8>>.Some(payload)
+        }
+        Option.None => Option<Vec<u8>>.None
+    }
+}
+
+/// Plain base58 encoding in the XRPL alphabet, no checksum.
+priv fn base58_encode(data: [u8]) -> str {
+    let zeros: u64 = 0
+    while zeros < data.len() && data[zeros] == 0u8 { zeros = zeros + 1 }
+    // Big-number conversion: digits hold base-58 remainders, low first.
+    let digits: Vec<u8> = []
+    for i in zeros..data.len() {
+        let carry: u32 = data[i].to_u32()
+        let j: u64 = 0
+        while j < digits.len() {
+            carry = carry + 256 * digits[j].to_u32()
+            digits[j] = (carry % 58).to_u8()
+            carry = carry / 58
+            j = j + 1
+        }
+        while carry > 0 {
+            digits.push((carry % 58).to_u8())
+            carry = carry / 58
+        }
+    }
+    let out: Vec<u8> = []
+    let z: u64 = 0
+    while z < zeros {
+        out.push(B58_ALPHABET.byte(0))
+        z = z + 1
+    }
+    let k: u64 = digits.len()
+    while k > 0 {
+        out.push(B58_ALPHABET.byte(digits[k - 1].to_u64()))
+        k = k - 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Plain base58 decoding in the XRPL alphabet, no checksum.
+/// Returns None when a character sits outside the alphabet.
+priv fn base58_decode(text: str) -> Option<Vec<u8>> {
+    let zeros: u64 = 0
+    while zeros < text.len() && text.byte(zeros) == B58_ALPHABET.byte(0) { zeros = zeros + 1 }
+    // Big-number conversion: digits hold base-256 remainders, low first.
+    let digits: Vec<u8> = []
+    let i: u64 = zeros
+    while i < text.len() {
+        let digit: Option<u32> = b58_value(text.byte(i))
+        match digit {
+            Option.Some(v) => {
+                let carry: u32 = v
+                let j: u64 = 0
+                while j < digits.len() {
+                    carry = carry + 58 * digits[j].to_u32()
+                    digits[j] = (carry % 256).to_u8()
+                    carry = carry / 256
+                    j = j + 1
+                }
+                while carry > 0 {
+                    digits.push((carry % 256).to_u8())
+                    carry = carry / 256
+                }
+            }
+            Option.None => return Option<Vec<u8>>.None
+        }
+        i = i + 1
+    }
+    let out: Vec<u8> = []
+    let z: u64 = 0
+    while z < zeros {
+        out.push(0u8)
+        z = z + 1
+    }
+    let k: u64 = digits.len()
+    while k > 0 {
+        out.push(digits[k - 1])
+        k = k - 1
+    }
+    Option<Vec<u8>>.Some(out)
+}
+
+/// The base-58 value of one alphabet byte, or None outside the alphabet.
+priv fn b58_value(c: u8) -> Option<u32> {
+    let i: u64 = 0
+    while i < 58 {
+        if B58_ALPHABET.byte(i) == c { return Option<u32>.Some(i.to_u32()) }
+        i = i + 1
+    }
+    Option<u32>.None
+}
+
+// ---------------------------------------------------------------------
+// The verdict.
+// ---------------------------------------------------------------------
+
+/// True when the payload opens with an X-address version pair:
+/// mainnet 0x05 0x44 or testnet 0x04 0x93. The caller checks the
+/// length first; this helper reads bytes 0 and 1 only.
+priv fn is_x_version(payload: [u8]) -> bool {
+    (payload[0] == 0x05u8 && payload[1] == 0x44u8) || (payload[0] == 0x04u8 && payload[1] == 0x93u8)
+}
+
+pub fn verdict(line: str) -> str {
+    // control_char: scanned over the whole line before any structure.
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b < 33 || b == 127 {
+            return "INVALID reason=control_char address=$line"
+        }
+        i = i + 1
+    }
+    // bad_char: every character must stand in the XRPL alphabet.
+    let j: u64 = 0
+    while j < line.len() {
+        match b58_value(line.byte(j)) {
+            Option.Some(_) => {}
+            Option.None => return "INVALID reason=bad_char address=$line"
+        }
+        j = j + 1
+    }
+    // bad_checksum: the base58check decode must verify.
+    let payload: Vec<u8> = []
+    let decoded = false
+    match base58check_decode(line) {
+        Option.Some(p) => {
+            payload = p
+            decoded = true
+        }
+        Option.None => {}
+    }
+    if !decoded {
+        return "INVALID reason=bad_checksum address=$line"
+    }
+    // The classic form: 21 payload bytes, version byte 0x00.
+    if payload.len() == 21 && payload[0] == 0u8 {
+        return "OK kind=classic address=$line"
+    }
+    // The X form: at least 23 payload bytes and an X version pair.
+    if payload.len() >= 23 && is_x_version(payload) {
+        let flag: u8 = payload[22]
+        if flag >= 2u8 {
+            return "INVALID reason=bad_x_flag address=$line"
+        }
+        if flag == 1u8 && payload.len() < 27 {
+            return "INVALID reason=bad_x_shape address=$line"
+        }
+        if flag == 0u8 {
+            if payload.len() < 31 {
+                return "INVALID reason=bad_x_shape address=$line"
+            }
+            let k: u64 = 23
+            while k < 31 {
+                if payload[k] != 0u8 {
+                    return "INVALID reason=bad_x_shape address=$line"
+                }
+                k = k + 1
+            }
+        }
+        match xaddress_parts(line) {
+            Option.Some(parts) => {
+                let network = if parts.testnet { "testnet" } else { "mainnet" }
+                let tag_out = match parts.tag {
+                    Option.Some(t) => "$t",
+                    Option.None => "-",
+                }
+                return "OK kind=x address=$line classic=${parts.classic} network=$network tag=$tag_out"
+            }
+            Option.None => return "INVALID reason=bad_x_shape address=$line"
+        }
+    }
+    // The checksum verified and the payload is no address form:
+    // a seed, a wrong version, a wrong length.
+    "INVALID reason=bad_shape address=$line"
+}
+
+pub fn run(input: str) -> (str, u64, u64) {
+    let report = ""
+    let ok: u64 = 0
+    let invalid: u64 = 0
+    let lines = input.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        let trimmed = if line.len() > 0 && line.byte(line.len() - 1) == 13 {
+            line[0..line.len() - 1]
+        } else {
+            line
+        }
+        if trimmed.len() > 0 {
+            let v = verdict(trimmed)
+            if v.starts_with("OK") { ok = ok + 1 } else { invalid = invalid + 1 }
+            report.push(v)
+            report.push("\n")
+        }
+        i = i + 1
+    }
+    report.push("SIGIL ok=$ok invalid=$invalid\n")
+    (report, ok, invalid)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let (report, _ok, invalid) = run(input)
+        std.sys.Stdio.write_out(report)?
+        if invalid == 0 { 0 } else { 1 }
+    }
+}
+
+test "valid classic addresses pass, the court corpus and the oracle vectors" {
+    assert verdict("r4p5dvZ9qg4Uy5Ct8GZFDkqmvam52rvEML") == "OK kind=classic address=r4p5dvZ9qg4Uy5Ct8GZFDkqmvam52rvEML"
+    assert verdict("rng64EKTrc5EUPFbYdHrZL9Ek1cteP6c5E") == "OK kind=classic address=rng64EKTrc5EUPFbYdHrZL9Ek1cteP6c5E"
+    assert verdict("rJLmH8xTfeHq4zVDeXDqiSyHSRJ9wY3uox") == "OK kind=classic address=rJLmH8xTfeHq4zVDeXDqiSyHSRJ9wY3uox"
+    assert verdict("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW") == "OK kind=classic address=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"
+    assert verdict("r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7") == "OK kind=classic address=r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"
+}
+
+test "valid X-addresses pass with their parts rendered" {
+    assert verdict("XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJy") == "OK kind=x address=XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJy classic=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW network=mainnet tag=-"
+    assert verdict("TVEaFCKetjW6AtiWXk85mC2PnAqwjKRGhxqQ1oa8Wf8w7bW") == "OK kind=x address=TVEaFCKetjW6AtiWXk85mC2PnAqwjKRGhxqQ1oa8Wf8w7bW classic=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW network=testnet tag=-"
+    assert verdict("XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjihKnL2E5HUjVRpuy9") == "OK kind=x address=XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjihKnL2E5HUjVRpuy9 classic=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW network=mainnet tag=0"
+    assert verdict("XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjvtWMoBUVwAz5R2fvV") == "OK kind=x address=XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjvtWMoBUVwAz5R2fvV classic=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW network=mainnet tag=4294967295"
+    assert verdict("TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqU5q6fbYA2abkeq7cp") == "OK kind=x address=TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqU5q6fbYA2abkeq7cp classic=r4p5dvZ9qg4Uy5Ct8GZFDkqmvam52rvEML network=testnet tag=12345"
+}
+
+test "checksum corruptions are refused as bad_checksum" {
+    assert verdict("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRX") == "INVALID reason=bad_checksum address=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRX"
+    assert verdict("XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJx") == "INVALID reason=bad_checksum address=XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJx"
+    assert verdict("TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqU5q6fbYA2abke") == "INVALID reason=bad_checksum address=TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqU5q6fbYA2abke"
+    assert verdict("r4p5") == "INVALID reason=bad_checksum address=r4p5"
+}
+
+test "characters outside the alphabet are refused as bad_char" {
+    assert verdict("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtR0") == "INVALID reason=bad_char address=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtR0"
+    assert verdict("rO0Il") == "INVALID reason=bad_char address=rO0Il"
+}
+
+test "control bytes are refused first" {
+    assert verdict("r4p5 dvZ9") == "INVALID reason=control_char address=r4p5 dvZ9"
+}
+
+test "seeds are refused as bad_shape, on purpose" {
+    assert verdict("sp6JdwovBCsiwnMhXuvZGZtPUoGVj") == "INVALID reason=bad_shape address=sp6JdwovBCsiwnMhXuvZGZtPUoGVj"
+    assert verdict("sEdSJHdnVumf99WfaHTnU8DaQkx5Q4n") == "INVALID reason=bad_shape address=sEdSJHdnVumf99WfaHTnU8DaQkx5Q4n"
+}
+
+test "X flag violations name themselves" {
+    assert verdict("TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqHZpy2DNXzsRCZMTHa") == "INVALID reason=bad_x_flag address=TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqHZpy2DNXzsRCZMTHa"
+    assert verdict("XVenKmAYyNBEdJDZ3pbp1Pooc9pGsES8atEsi7HcYGhMgYU") == "INVALID reason=bad_x_shape address=XVenKmAYyNBEdJDZ3pbp1Pooc9pGsES8atEsi7HcYGhMgYU"
+    assert verdict("DhaLa7t3EKjsSKTvb9pX3VinjJScie4sEdy57NV") == "INVALID reason=bad_x_shape address=DhaLa7t3EKjsSKTvb9pX3VinjJScie4sEdy57NV"
+    assert verdict("MZyYmkTyCHowwPtPZcDs8wtdYmyR5YcyRyTnoXThbBy") == "INVALID reason=bad_x_shape address=MZyYmkTyCHowwPtPZcDs8wtdYmyR5YcyRyTnoXThbBy"
+}
+
+test "run skips empty lines and summarizes" {
+    let (report, ok, invalid) = run("r4p5dvZ9qg4Uy5Ct8GZFDkqmvam52rvEML\n\nsp6JdwovBCsiwnMhXuvZGZtPUoGVj\n")
+    assert ok == 1 && invalid == 1
+    assert report.contains("SIGIL ok=1 invalid=1")
+}
