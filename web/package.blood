@@ -1,0 +1,12 @@
+/// `blood-sigil.web`: the WebAssembly surface for the SanguineOS desktop.
+/// Exports only. Zero host imports. The page writes the spell's stdin
+/// bytes into memory, calls ht_run, and reads the spell's stdout back.
+/// The spell itself is unchanged; this package only carries its bytes.
+Package {
+    name: "blood-sigil.web"
+    deps: [Dep { name: "blood-sigil", source: .Path { path: ".." } }]
+    ffi: Ffi {
+        symbols: ["ht_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

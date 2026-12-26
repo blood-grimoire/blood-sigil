@@ -1,0 +1,32 @@
+/// What the page may call. The module holds zero host imports.
+/// The core is pure: if the output buffer is too small, ht_run returns
+/// the full length and the page enlarges the buffer and calls again.
+namespace blood_sigil.web
+
+/// Run the spell over the input bytes. Write its output into out.
+/// Return the output's full byte length.
+@export("ht_run")
+pub fn ht_run(input: [u8], mut out: [u8]) -> u32 {
+    let (report, _ok, _invalid) = blood_sigil.run(input_text(input))
+    copy_out(report, mut out)
+}
+
+priv fn copy_out(report: str, mut out: [u8]) -> u32 {
+    let n = std.num.min(report.len(), out.len())
+    let j: u64 = 0
+    while j < n {
+        out[j] = report.byte(j)
+        j = j + 1
+    }
+    report.len().to_u32()
+}
+
+priv fn input_text(input: [u8]) -> str {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < input.len() {
+        bytes.push(input[i])
+        i = i + 1
+    }
+    std.bytes.to_str(bytes) ?? ""
+}
