@@ -27,8 +27,16 @@ namespace blood_sigil
 // trailing carriage return per line is tolerated):
 //   -> "OK kind=classic address=<the line as given>"
 //   -> "OK kind=x address=<the line> classic=<classic> network=<mainnet|testnet> tag=<n|->"
-//   -> "INVALID reason=<reason> address=<the line as given>"
+//   -> "INVALID record=<n> reason=<reason>"
 //   -> final line "SIGIL ok=<n> invalid=<m>"; exit 0 when m == 0, else 1
+//
+// An accepted address prints itself: an address is not secret. A
+// rejected line never prints its content (BG-04, the SOL audit).
+// The record number counts the judged lines from 1, in input
+// order, and the reason names the failure. A seed handed to this
+// spell by accident stops at the record number: it never reaches
+// the output, a log, or a transcript. The rule is Scent of
+// Blood's: name the record and the reason, never the content.
 //
 // Failure reasons, in the order they are checked:
 //   control_char  a byte below 0x21 or equal to 0x7f anywhere in the line
@@ -258,7 +266,7 @@ pub fn verdict(line: str) -> str {
     while i < line.len() {
         let b = line.byte(i)
         if b < 33 || b == 127 {
-            return "INVALID reason=control_char address=$line"
+            return "INVALID reason=control_char"
         }
         i = i + 1
     }
@@ -267,7 +275,7 @@ pub fn verdict(line: str) -> str {
     while j < line.len() {
         match b58_value(line.byte(j)) {
             Option.Some(_) => {}
-            Option.None => return "INVALID reason=bad_char address=$line"
+            Option.None => return "INVALID reason=bad_char"
         }
         j = j + 1
     }
@@ -282,7 +290,7 @@ pub fn verdict(line: str) -> str {
         Option.None => {}
     }
     if !decoded {
-        return "INVALID reason=bad_checksum address=$line"
+        return "INVALID reason=bad_checksum"
     }
     // The classic form: 21 payload bytes, version byte 0x00.
     if payload.len() == 21 && payload[0] == 0u8 {
@@ -292,19 +300,19 @@ pub fn verdict(line: str) -> str {
     if payload.len() >= 23 && is_x_version(payload) {
         let flag: u8 = payload[22]
         if flag >= 2u8 {
-            return "INVALID reason=bad_x_flag address=$line"
+            return "INVALID reason=bad_x_flag"
         }
         if flag == 1u8 && payload.len() < 27 {
-            return "INVALID reason=bad_x_shape address=$line"
+            return "INVALID reason=bad_x_shape"
         }
         if flag == 0u8 {
             if payload.len() < 31 {
-                return "INVALID reason=bad_x_shape address=$line"
+                return "INVALID reason=bad_x_shape"
             }
             let k: u64 = 23
             while k < 31 {
                 if payload[k] != 0u8 {
-                    return "INVALID reason=bad_x_shape address=$line"
+                    return "INVALID reason=bad_x_shape"
                 }
                 k = k + 1
             }
@@ -318,18 +326,19 @@ pub fn verdict(line: str) -> str {
                 }
                 return "OK kind=x address=$line classic=${parts.classic} network=$network tag=$tag_out"
             }
-            Option.None => return "INVALID reason=bad_x_shape address=$line"
+            Option.None => return "INVALID reason=bad_x_shape"
         }
     }
     // The checksum verified and the payload is no address form:
     // a seed, a wrong version, a wrong length.
-    "INVALID reason=bad_shape address=$line"
+    "INVALID reason=bad_shape"
 }
 
 pub fn run(input: str) -> (str, u64, u64) {
     let report = ""
     let ok: u64 = 0
     let invalid: u64 = 0
+    let record: u64 = 0
     let lines = input.lines()
     let i: u64 = 0
     while i < lines.len() {
@@ -340,9 +349,18 @@ pub fn run(input: str) -> (str, u64, u64) {
             line
         }
         if trimmed.len() > 0 {
+            record = record + 1
             let v = verdict(trimmed)
-            if v.starts_with("OK") { ok = ok + 1 } else { invalid = invalid + 1 }
-            report.push(v)
+            if v.starts_with("OK") {
+                ok = ok + 1
+                report.push(v)
+            } else {
+                invalid = invalid + 1
+                // v reads "INVALID reason=<reason>". The report
+                // line names the record and the reason only. The
+                // rejected content never rides the output (BG-04).
+                report.push("INVALID record=$record ${v[8..v.len()]}")
+            }
             report.push("\n")
         }
         i = i + 1
@@ -377,35 +395,53 @@ test "valid X-addresses pass with their parts rendered" {
 }
 
 test "checksum corruptions are refused as bad_checksum" {
-    assert verdict("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRX") == "INVALID reason=bad_checksum address=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRX"
-    assert verdict("XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJx") == "INVALID reason=bad_checksum address=XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJx"
-    assert verdict("TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqU5q6fbYA2abke") == "INVALID reason=bad_checksum address=TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqU5q6fbYA2abke"
-    assert verdict("r4p5") == "INVALID reason=bad_checksum address=r4p5"
+    assert verdict("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRX") == "INVALID reason=bad_checksum"
+    assert verdict("XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJx") == "INVALID reason=bad_checksum"
+    assert verdict("TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqU5q6fbYA2abke") == "INVALID reason=bad_checksum"
+    assert verdict("r4p5") == "INVALID reason=bad_checksum"
 }
 
 test "characters outside the alphabet are refused as bad_char" {
-    assert verdict("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtR0") == "INVALID reason=bad_char address=rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtR0"
-    assert verdict("rO0Il") == "INVALID reason=bad_char address=rO0Il"
+    assert verdict("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtR0") == "INVALID reason=bad_char"
+    assert verdict("rO0Il") == "INVALID reason=bad_char"
 }
 
 test "control bytes are refused first" {
-    assert verdict("r4p5 dvZ9") == "INVALID reason=control_char address=r4p5 dvZ9"
+    assert verdict("r4p5 dvZ9") == "INVALID reason=control_char"
 }
 
 test "seeds are refused as bad_shape, on purpose" {
-    assert verdict("sp6JdwovBCsiwnMhXuvZGZtPUoGVj") == "INVALID reason=bad_shape address=sp6JdwovBCsiwnMhXuvZGZtPUoGVj"
-    assert verdict("sEdSJHdnVumf99WfaHTnU8DaQkx5Q4n") == "INVALID reason=bad_shape address=sEdSJHdnVumf99WfaHTnU8DaQkx5Q4n"
+    assert verdict("sp6JdwovBCsiwnMhXuvZGZtPUoGVj") == "INVALID reason=bad_shape"
+    assert verdict("sEdSJHdnVumf99WfaHTnU8DaQkx5Q4n") == "INVALID reason=bad_shape"
 }
 
 test "X flag violations name themselves" {
-    assert verdict("TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqHZpy2DNXzsRCZMTHa") == "INVALID reason=bad_x_flag address=TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqHZpy2DNXzsRCZMTHa"
-    assert verdict("XVenKmAYyNBEdJDZ3pbp1Pooc9pGsES8atEsi7HcYGhMgYU") == "INVALID reason=bad_x_shape address=XVenKmAYyNBEdJDZ3pbp1Pooc9pGsES8atEsi7HcYGhMgYU"
-    assert verdict("DhaLa7t3EKjsSKTvb9pX3VinjJScie4sEdy57NV") == "INVALID reason=bad_x_shape address=DhaLa7t3EKjsSKTvb9pX3VinjJScie4sEdy57NV"
-    assert verdict("MZyYmkTyCHowwPtPZcDs8wtdYmyR5YcyRyTnoXThbBy") == "INVALID reason=bad_x_shape address=MZyYmkTyCHowwPtPZcDs8wtdYmyR5YcyRyTnoXThbBy"
+    assert verdict("TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqHZpy2DNXzsRCZMTHa") == "INVALID reason=bad_x_flag"
+    assert verdict("XVenKmAYyNBEdJDZ3pbp1Pooc9pGsES8atEsi7HcYGhMgYU") == "INVALID reason=bad_x_shape"
+    assert verdict("DhaLa7t3EKjsSKTvb9pX3VinjJScie4sEdy57NV") == "INVALID reason=bad_x_shape"
+    assert verdict("MZyYmkTyCHowwPtPZcDs8wtdYmyR5YcyRyTnoXThbBy") == "INVALID reason=bad_x_shape"
 }
 
 test "run skips empty lines and summarizes" {
     let (report, ok, invalid) = run("r4p5dvZ9qg4Uy5Ct8GZFDkqmvam52rvEML\n\nsp6JdwovBCsiwnMhXuvZGZtPUoGVj\n")
     assert ok == 1 && invalid == 1
     assert report.contains("SIGIL ok=1 invalid=1")
+    assert report.contains("INVALID record=2 reason=bad_shape")
+}
+
+test "rejected content never echoes into the report" {
+    // BG-04: a seed-shaped input is key material. The report may
+    // name its record and its reason. It must not carry the text.
+    let seed: str = "sp6JdwovBCsiwnMhXuvZGZtPUoGVj"
+    let (report, _ok, invalid) = run("r4p5dvZ9qg4Uy5Ct8GZFDkqmvam52rvEML\n$seed\n")
+    assert invalid == 1
+    assert !report.contains(seed)
+    assert !report.contains("address=sp6")
+    // The same law holds for a corrupted address: the record and
+    // the reason stand, the content does not.
+    let corrupt: str = "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRX"
+    let (report2, _ok2, invalid2) = run("$corrupt\n")
+    assert invalid2 == 1
+    assert !report2.contains(corrupt)
+    assert report2.contains("INVALID record=1 reason=bad_checksum")
 }

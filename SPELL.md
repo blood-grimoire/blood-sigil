@@ -47,8 +47,10 @@ OK kind=x address=<the line as given> classic=<classic address> network=<mainnet
 An invalid address earns this line:
 
 ```
-INVALID reason=<reason> address=<the line as given>
+INVALID record=<n> reason=<reason>
 ```
+
+The record number counts the judged lines from 1, in input order. The rejected content never prints. A valid address is public text and prints itself. A rejected line may be key material handed to the spell by accident, and key material never rides an output line, a log, or a transcript. The rule is Scent of Blood's: name the record and the reason, never the content. The SOL audit named the old echo as finding BG-04. The fix landed the same day as the audit adoption.
 
 The checks run in this order. The first failure names the verdict.
 

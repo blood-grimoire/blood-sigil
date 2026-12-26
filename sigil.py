@@ -92,7 +92,10 @@ def _b58check_decode(s: bytes):
 
 def verdict(line: bytes) -> bytes:
     def invalid(reason: bytes) -> bytes:
-        return b"INVALID reason=" + reason + b" address=" + line
+        # BG-04: a rejected line never echoes its content. The
+        # run() wrapper adds the record number; the verdict itself
+        # carries the reason only.
+        return b"INVALID reason=" + reason
 
     for b in line:
         if b < 0x21 or b == 0x7F:
@@ -132,16 +135,21 @@ def run(data: bytes) -> tuple[bytes, int]:
     out = []
     ok = 0
     invalid = 0
+    record = 0
     for raw in data.split(b"\n"):
         line = raw[:-1] if raw.endswith(b"\r") else raw
         if len(line) == 0:
             continue
+        record += 1
         v = verdict(line)
         if v.startswith(b"OK"):
             ok += 1
+            out.append(v)
         else:
             invalid += 1
-        out.append(v)
+            # v reads "INVALID reason=<reason>"; the report line
+            # names the record and the reason, never the content.
+            out.append(b"INVALID record=%d " % record + v[len(b"INVALID "):])
     out.append(b"SIGIL ok=%d invalid=%d" % (ok, invalid))
     return b"\n".join(out) + b"\n", (0 if invalid == 0 else 1)
 

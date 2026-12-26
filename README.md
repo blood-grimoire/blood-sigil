@@ -14,9 +14,11 @@ An XRPL address validator — the full check, not the shape check. Blood Census 
 $ blood_sigil < addresses.txt
 OK kind=classic address=r4p5dvZ9qg4Uy5Ct8GZFDkqmvam52rvEML
 OK kind=x address=TVZbjtaXqBjHhozwPqKomPZ5n2ZhYqU5q6fbYA2abkeq7cp classic=r4p5dvZ9qg4Uy5Ct8GZFDkqmvam52rvEML network=testnet tag=12345
-INVALID reason=bad_shape address=sp6JdwovBCsiwnMhXuvZGZtPUoGVj
+INVALID record=3 reason=bad_shape
 SIGIL ok=2 invalid=1        # exit 0 only when invalid=0
 ```
+
+A rejected line prints its record number and its reason, never its content. The third line above refused a seed string. The seed itself does not appear here, and it does not appear in the spell's output either. The SOL audit named the old echo as finding BG-04. Scent of Blood set the principle: name the record and the reason, never the content.
 
 Verdict grammar, the full check order, and the failure reasons are specified in [SPELL.md](SPELL.md). Tag 0 is a tag: it renders `0` and stays distinct from an absent tag, which renders `-`.
 
@@ -38,6 +40,12 @@ The decode path in `main.blood` is `blood-xrpl`'s `keys.blood`, embedded so this
 - Cross-check: **AGREE** — stdout 21,976 bytes, exit 1, over the 266-line corpus; 214 refusals, 51 passes
 - Mutations: **196 generated, 196 refused** — no single-character corruption of a valid address passes this spell
 - Oracle layer: **AGREE on 265 judged lines** — the verdict kind matches xrpl-py 5.2.0 (`is_valid_classic_address`, `is_valid_xaddress`) on every line
+
+## Repair — BG-04, the rejected-content echo (2026-12-25)
+
+The SOL audit found that a rejection line carried the rejected input. A seed supplied by accident would have printed in full, into output, logs, and transcripts. The verdict line now reads `INVALID record=<n> reason=<reason>`. The record number and the reason stand. The content does not. A Blood test holds the line: a seed-shaped input and a corrupted address both stay out of the report, by assertion.
+
+Post-repair receipts: `blood check` ok · `blood lint` 0 findings · `blood test` **9/9** (one test added) · binary 197,376 bytes · cross-check **AGREE** — stdout 13,918 bytes over the same 266-line corpus (the echo is gone, so the output shrank), 214 refusals, 51 passes · mutations **196 generated, 196 refused** · oracle layer **AGREE on 265 judged lines**.
 - One oracle quirk stands on the record: xrpl-py's `is_valid_xaddress` raises `IndexError` on a short flag-1 payload instead of returning False. The cross-check treats a raise as a refusal. Both of this spell's implementations refuse the same input cleanly and name it `bad_x_shape`.
 
 ## The law
